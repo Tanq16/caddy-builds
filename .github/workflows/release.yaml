@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for a new Caddy version
+        id: caddy
+        run: |
+          version=$(gh api repos/caddyserver/caddy/releases/latest --jq .tag_name)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "$version" > /dev/null 2>&1; then
+            echo "$version is already released"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-go@v7
+        if: steps.caddy.outputs.build == 'true'
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Build
+        if: steps.caddy.outputs.build == 'true'
+        env:
+          VERSION: ${{ steps.caddy.outputs.version }}
+        run: |
+          go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
+          for os in linux darwin; do
+            for arch in amd64 arm64; do
+              GOOS=$os GOARCH=$arch xcaddy build "$VERSION" \
+                --output "caddy-$os-$arch" \
+                --with github.com/caddy-dns/cloudflare \
+                --with github.com/caddy-dns/porkbun
+            done
+          done
+
+      - name: Release
+        if: steps.caddy.outputs.build == 'true'
+        env:
+          VERSION: ${{ steps.caddy.outputs.version }}
+        run: gh release create "$VERSION" caddy-* --title "$VERSION" --notes "Caddy $VERSION with the Cloudflare and Porkbun DNS plugins."
